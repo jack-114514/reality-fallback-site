@@ -15,7 +15,7 @@ github_curl() {
 main() {
   (( $# <= 1 )) || fail '请只指定一个版本标签，或使用 --uninstall。'
   local tag=${1:-latest} release_info release_url script first_line
-  local -a args=()
+  local -a args=() progress=()
   if [[ $tag == --help || $tag == -h ]]; then
     printf '%s\n' '用法：bash install.sh [latest | v1.0 | --new-site | --refresh-page | --uninstall]'
     return 0
@@ -26,6 +26,7 @@ main() {
   fi
 
   if [[ $tag == latest ]]; then
+    printf '正在查询 GitHub 最新发行版…\n'
     tag=''
     if release_info=$(github_curl -H 'Accept: application/vnd.github+json' \
       "https://api.github.com/repos/$REPOSITORY/releases/latest" 2>/dev/null); then
@@ -45,11 +46,13 @@ main() {
   trap 'rm -rf -- "$INSTALL_TMP"' EXIT
   script="$INSTALL_TMP/reality-site.sh"
   printf '正在下载发行版本 %s。\n' "$tag"
-  github_curl --output "$script" "$RAW_URL/refs/tags/$tag/reality-site.sh" || \
+  if [[ -t 2 ]]; then progress=(--no-silent --progress-bar); fi
+  github_curl "${progress[@]}" --output "$script" "$RAW_URL/refs/tags/$tag/reality-site.sh" || \
     fail "下载 $tag 失败，请确认标签存在并检查网络。"
   IFS= read -r first_line < "$script" || fail "发行版本 $tag 的脚本为空。"
   [[ $first_line == '#!/usr/bin/env bash' ]] && bash -n "$script" || \
     fail "发行版本 $tag 的安装脚本校验失败。"
+  printf '发行版 %s 下载完成，正在运行安装脚本。\n' "$tag"
   if (( EUID == 0 )); then
     bash "$script" "${args[@]}"
   else

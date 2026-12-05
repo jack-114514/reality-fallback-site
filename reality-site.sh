@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly VERSION=1.4
+readonly VERSION=1.4.1
 readonly CADDY_VERSION=2.11.9
 readonly CONFIG_DIR=/etc/reality-site
 readonly WEB_ROOT=/var/www/reality-site
@@ -111,11 +111,17 @@ start_stage() {
   trap 'rm -rf -- "$STAGE"' EXIT
 }
 
+download_file() {
+  local -a progress=(--silent)
+  if [[ -t 2 ]]; then progress=(--progress-bar); fi
+  curl --fail --show-error --location --retry 2 "${progress[@]}" \
+    --proto '=https' --proto-redir '=https' --connect-timeout 10 "$@"
+}
+
 download_page() {
   local destination=$1 first_line
-  curl --fail --silent --show-error --location --retry 2 \
-    --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 30 \
-    "$PAGE_URL" --output "$destination" || die '下载 GitHub 首页失败。请检查网络后重试。'
+  printf '正在下载 GitHub 首页…\n'
+  download_file --max-time 30 "$PAGE_URL" --output "$destination" || die '下载 GitHub 首页失败。请检查网络后重试。'
   IFS= read -r first_line < "$destination" || die '下载的首页为空。'
   [[ ${first_line,,} == '<!doctype html>' ]] || die 'GitHub 首页的第一行应为 <!doctype html>。'
 }
@@ -1118,12 +1124,13 @@ check_unused_port() {
 fetch_caddy() {
   local stage=$1 arch=$2 digest=$3
   local archive="caddy_${CADDY_VERSION}_linux_${arch}.tar.gz"
-  printf '正在下载并验证 Caddy %s（%s）…\n' "$CADDY_VERSION" "$arch"
-  curl --fail --silent --show-error --location --retry 2 \
-    --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 120 \
+  printf '正在下载 Caddy %s（%s）…\n' "$CADDY_VERSION" "$arch"
+  download_file --max-time 120 \
     "https://github.com/caddyserver/caddy/releases/download/v$CADDY_VERSION/$archive" \
-    --output "$stage/$archive"
+    --output "$stage/$archive" || die '下载 Caddy 失败。请检查网络后重试。'
+  printf 'Caddy 下载完成，正在校验 SHA-256…\n'
   printf '%s  %s\n' "$digest" "$stage/$archive" | sha256sum --check --status || die 'Caddy 下载包 SHA-256 校验失败。'
+  printf '校验通过，正在解压 Caddy…\n'
   tar -xzf "$stage/$archive" -C "$stage" caddy
   chmod 755 "$stage/caddy"
 }
@@ -1165,8 +1172,9 @@ EOF
 }
 
 verify_site() {
-  local domain=$1 port=$2 deadline=$((SECONDS + 100)) response
-  printf '等待本机 HTTPS 及证书验证…\n'
+  local domain=$1 port=$2 started=$SECONDS timeout=100 elapsed next_update=10 response
+  local deadline=$((started + timeout))
+  printf '正在等待本机 HTTPS 及证书验证，最多约 %s 秒…\n' "$timeout"
   while (( SECONDS < deadline )); do
     if response=$(curl --noproxy '*' --silent --fail --connect-timeout 2 --max-time 3 \
       --tlsv1.3 --connect-to "$domain:443:127.0.0.1:$port" \
@@ -1174,6 +1182,11 @@ verify_site() {
       printf '本机 HTTPS 验证成功，证书可信且网页返回 HTTP 200。\n'
       print_panel_guide "$domain" "$port"
       return 0
+    fi
+    elapsed=$((SECONDS - started))
+    if (( elapsed >= next_update && SECONDS < deadline )); then
+      printf 'HTTPS 验证尚未通过，已等待 %s 秒。\n' "$elapsed"
+      next_update=$((elapsed + 10))
     fi
     sleep 3
   done
@@ -1256,6 +1269,8 @@ main() {
     [[ ! -e $CADDY ]] || die "$CADDY 存在但无法执行。"
     fetch_caddy "$STAGE" "$arch" "$digest"
     candidate=$STAGE/caddy
+  else
+    printf '已找到本机 Caddy，跳过下载。\n'
   fi
   if [[ ! -e $WEB_ROOT/index.html ]]; then
     stage_site
@@ -1282,8 +1297,10 @@ main() {
 
   rm -rf -- "$STAGE"
   trap - EXIT
+  printf '正在重载 systemd 配置…\n'
   systemctl daemon-reload || die 'systemd 未能重载。若上方提示 /run 空间不足，请运行 df -h /run 查看剩余空间，处理后按原参数重试。'
-  systemctl enable --now "$SERVICE"
+  printf '正在启用并启动 %s，等待 systemd 返回…\n' "$SERVICE"
+  systemctl enable --now "$SERVICE" || die "启动 $SERVICE 失败。请运行 journalctl -u $SERVICE -n 60 --no-pager 查看日志。"
   verify_site "$domain" "$port"
 }
 

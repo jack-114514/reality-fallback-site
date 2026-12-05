@@ -26,10 +26,10 @@
 
 ### 安装或更新
 
-在 VPS 的 Bash 终端运行。命令从 `main` 下载启动脚本，由启动脚本选择 GitHub 标为 Latest 的正式发行版。首次安装时按提示填写域名和端口，已有部署会读取安装记录。[查看最新发行版](https://github.com/jack-114514/reality-fallback-site/releases/latest)
+在 VPS 的 Bash 终端运行。命令从 `main` 下载启动脚本，由启动脚本选择 GitHub 标为 Latest 的正式发行版。首次安装时按提示填写域名和端口，已有部署会读取安装记录。终端会显示下载进度及服务启动阶段，等待 HTTPS 验证时会定期打印已等待的时间。[查看最新发行版](https://github.com/jack-114514/reality-fallback-site/releases/latest)
 
 ```bash
-launcher=$(curl -fsSL 'https://raw.githubusercontent.com/jack-114514/reality-fallback-site/main/install.sh') &&
+launcher=$(curl -fSL --progress-bar 'https://raw.githubusercontent.com/jack-114514/reality-fallback-site/main/install.sh') &&
   bash -c "$launcher" --
 ```
 
@@ -38,7 +38,7 @@ launcher=$(curl -fsSL 'https://raw.githubusercontent.com/jack-114514/reality-fal
 把命令末尾的 `v1.0` 换成要安装的发行版标签。[查看可用标签](https://github.com/jack-114514/reality-fallback-site/tags)
 
 ```bash
-launcher=$(curl -fsSL 'https://raw.githubusercontent.com/jack-114514/reality-fallback-site/main/install.sh') &&
+launcher=$(curl -fSL --progress-bar 'https://raw.githubusercontent.com/jack-114514/reality-fallback-site/main/install.sh') &&
   bash -c "$launcher" -- v1.0
 ```
 
@@ -47,7 +47,7 @@ launcher=$(curl -fsSL 'https://raw.githubusercontent.com/jack-114514/reality-fal
 在已部署的 VPS 上运行。每次都会重新抽取站点类型、内容和样式，生成一份新首页。旧首页先备份到 `/etc/reality-site/`，备份路径会显示在终端。
 
 ```bash
-launcher=$(curl -fsSL 'https://raw.githubusercontent.com/jack-114514/reality-fallback-site/main/install.sh') &&
+launcher=$(curl -fSL --progress-bar 'https://raw.githubusercontent.com/jack-114514/reality-fallback-site/main/install.sh') &&
   bash -c "$launcher" -- --new-site
 ```
 
@@ -56,7 +56,7 @@ launcher=$(curl -fsSL 'https://raw.githubusercontent.com/jack-114514/reality-fal
 卸载会停止并移除 `reality-site.service`，删除本项目的 Caddy 程序、站点配置、首页、网页备份和本地证书数据。自写文章请先另存。原来指向本站点的 REALITY Target 将失去 HTTPS 目标。
 
 ```bash
-launcher=$(curl -fsSL 'https://raw.githubusercontent.com/jack-114514/reality-fallback-site/main/install.sh') &&
+launcher=$(curl -fSL --progress-bar 'https://raw.githubusercontent.com/jack-114514/reality-fallback-site/main/install.sh') &&
   bash -c "$launcher" -- --uninstall
 ```
 
@@ -119,7 +119,7 @@ GitHub 上的 [index.html](index.html) 用于公开示例，也可以作为自�
 要让已安装的 VPS 使用新版首页，在 VPS 上重新下载脚本并运行更新命令。更新前，旧首页会备份到 `/etc/reality-site/`，备份的完整路径会显示在终端。
 
 ```bash
-launcher=$(curl -fsSL 'https://raw.githubusercontent.com/jack-114514/reality-fallback-site/main/install.sh') &&
+launcher=$(curl -fSL --progress-bar 'https://raw.githubusercontent.com/jack-114514/reality-fallback-site/main/install.sh') &&
   bash -c "$launcher" -- --refresh-page
 ```
 
