@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly VERSION=1.4.1
+readonly VERSION=1.4.2
 readonly CADDY_VERSION=2.11.9
 readonly CONFIG_DIR=/etc/reality-site
 readonly WEB_ROOT=/var/www/reality-site
@@ -1171,27 +1171,79 @@ print_panel_guide() {
 EOF
 }
 
+show_wait() {
+  local elapsed=$1 limit=$2 bar
+  printf -v bar '%*s' "$((elapsed * 24 / limit))" ''
+  printf '\r验证等待 [%-24s] 已用 %3d 秒，剩余 %3d 秒' "${bar// /#}" "$elapsed" "$((limit - elapsed))"
+  if [[ ! -t 1 ]] || (( elapsed == limit )); then printf '\n'; fi
+}
+
+explain_https() {
+  local domain=$1 port=$2 rc=$3 result=$4 since=$5 reason log hint=''
+  case $rc in
+    0) reason="证书验证通过，但首页返回 HTTP $result，预期为 200。请检查首页文件和访问权限。" ;;
+    7) reason="无法连接 127.0.0.1:$port，请检查服务是否运行及监听端口。" ;;
+    28) reason="本机 HTTPS 请求超时，请检查服务负载和响应。" ;;
+    35) reason="TLS 握手失败，服务可能尚未取得可用证书。" ;;
+    60) reason="证书校验失败，请核对域名、证书有效期和信任链。" ;;
+    77) reason="无法读取本机 CA 证书库，请检查 ca-certificates 和文件权限。" ;;
+    *) reason="本机 HTTPS 请求失败，curl 错误码 $rc。" ;;
+  esac
+  printf 'HTTPS 验证失败。%s\n' "$reason"
+  if (( rc != 0 )); then
+    printf '最后一次请求：%.400s\n' "$result" | tr -d '\000-\010\013-\037\177'
+  fi
+  log=$(journalctl -u "$SERVICE" --since "@$since" -n 120 -o cat --no-pager 2>/dev/null |
+    grep -Fi -- "$domain" | grep -Ei 'acme:error|challenge failed|could not get certificate|obtaining certificate|rate limit|NXDOMAIN|SERVFAIL' |
+    tail -n 1 || true)
+  case "${log,,}" in
+    *ratelimit*|*'rate limit'*|*'too many certificates'*) hint='签发请求被限流，请按日志中的重试时间等待。' ;;
+    *nxdomain*|*servfail*|*'no valid a records'*|*acme:error:dns*) hint='DNS 查询失败，请检查域名的 A 和 AAAA 记录。' ;;
+    *acme:error:caa*) hint='请检查域名的 CAA 记录是否允许签发。' ;;
+    *'invalid response'*|*acme:error:unauthorized*) hint='域名验证未通过，请检查解析地址和 HTTP 验证路径是否被拦截或转发。' ;;
+    *'timeout during connect'*|*'connection refused'*|*acme:error:connection*) hint='签发日志报告连接异常，请核对目标地址和公网 TCP 80 的可达性。' ;;
+  esac
+  if [[ -n $hint ]]; then printf 'Caddy 提示：%s\n' "$hint"; fi
+  if [[ -n $log ]]; then
+    printf '相关日志：%.900s\n' "$log" | tr -d '\000-\010\013-\037\177'
+  elif (( rc == 35 || rc == 28 )); then
+    printf '未找到本次域名的签发错误日志，暂时无法确定根因。\n'
+  fi
+  printf '查看详细日志：sudo journalctl -u %s -n 60 --no-pager\n' "$SERVICE"
+}
+
 verify_site() {
-  local domain=$1 port=$2 started=$SECONDS timeout=100 elapsed next_update=10 response
-  local deadline=$((started + timeout))
-  printf '正在等待本机 HTTPS 及证书验证，最多约 %s 秒…\n' "$timeout"
+  local domain=$1 port=$2 started=$SECONDS timeout=100 elapsed next_update=0 response='' rc=0 remaining budget since
+  local deadline=$((started + timeout)) probe=$started
+  since=$(date +%s)
+  printf '正在等待本机 HTTPS 及证书验证，最多约 %s 秒。进度条表示等待时限。\n' "$timeout"
   while (( SECONDS < deadline )); do
-    if response=$(curl --noproxy '*' --silent --fail --connect-timeout 2 --max-time 3 \
-      --tlsv1.3 --connect-to "$domain:443:127.0.0.1:$port" \
-      --output /dev/null --write-out '%{http_code}' "https://$domain/") && [[ $response == 200 ]]; then
-      printf '本机 HTTPS 验证成功，证书可信且网页返回 HTTP 200。\n'
-      print_panel_guide "$domain" "$port"
-      return 0
-    fi
     elapsed=$((SECONDS - started))
-    if (( elapsed >= next_update && SECONDS < deadline )); then
-      printf 'HTTPS 验证尚未通过，已等待 %s 秒。\n' "$elapsed"
+    if [[ -t 1 ]] || (( elapsed >= next_update )); then
+      show_wait "$elapsed" "$timeout"
       next_update=$((elapsed + 10))
     fi
-    sleep 3
+    if (( SECONDS >= probe )); then
+      remaining=$((deadline - SECONDS))
+      (( remaining > 0 )) || break
+      budget=$((remaining < 3 ? remaining : 3))
+      rc=0
+      response=$(curl --noproxy '*' --silent --show-error --connect-timeout 2 --max-time "$budget" \
+        --tlsv1.3 --connect-to "$domain:443:127.0.0.1:$port" \
+        --output /dev/null --write-out '%{http_code}' "https://$domain/" 2>&1) || rc=$?
+      if (( rc != 0 )); then response=${response%000}; fi
+      if [[ $rc == 0 && $response == 200 ]]; then
+        if [[ -t 1 ]]; then printf '\n'; fi
+        printf '本机 HTTPS 验证成功，证书可信且网页返回 HTTP 200。\n'
+        print_panel_guide "$domain" "$port"
+        return 0
+      fi
+      probe=$((SECONDS + 3))
+    fi
+    if (( SECONDS < deadline )); then sleep 1; fi
   done
-  printf '服务已启动，但本机 HTTPS 验证未通过。请检查 A/AAAA、TCP 80 和以下日志。\n' >&2
-  printf '  sudo journalctl -u %s -n 60 --no-pager\n' "$SERVICE" >&2
+  show_wait "$timeout" "$timeout"
+  explain_https "$domain" "$port" "$rc" "$response" "$since" >&2
   return 2
 }
 
